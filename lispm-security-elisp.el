@@ -314,10 +314,10 @@ DEPTH bounds recursive AST inspection."
                (when (lispm-security--contains-call expr lispm-security-elisp-name-makers)
                  'computed)))
           ('if
-           (let ((res (lispm-security--expr-callee (cadr args) env (1+ d))))
-             (dolist (else-form (cddr args) res)
-               (setq res (lispm-security--merge-callee
-                          res (lispm-security--expr-callee else-form env (1+ d)))))))
+           (lispm-security--merge-callee
+            (lispm-security--expr-callee (cadr args) env (1+ d))
+            (when (cddr args)
+              (lispm-security--expr-callee (car (last (cddr args))) env (1+ d)))))
           ((or 'or 'and)
            (let ((res nil))
              (dolist (sub args res)
@@ -372,8 +372,9 @@ DEPTH bounds recursive AST inspection."
              (setq env (lispm-security--apply-setq-env args env)))))))))
 
 (defun lispm-security--branch-taints (form env)
-  "Collect conservative `(VAR . computed)' taints from nested `setq' in FORM.
-Respects lexical shadowing by `let' and `lambda' forms."
+  "Collect conservative callee bindings from nested `setq' in FORM.
+Propagates `computed' and `(known . SYM)' assignments while respecting
+lexical shadowing by `let' and `lambda' forms."
   (when (and (consp form) (proper-list-p form))
     (let ((head (lispm-security--bare (car form)))
           (args (cdr form)))
@@ -384,9 +385,12 @@ Respects lexical shadowing by `let' and `lambda' forms."
            (while (and (consp rest) (consp (cdr rest)))
              (let ((var (lispm-security--bare (car rest)))
                    (val (lispm-security--expr-callee (cadr rest) cur 0)))
-               (when (eq val 'computed)
-                 (push (cons var 'computed) taints)
-                 (push (cons var 'computed) cur)))
+               (when (and var (or (eq val 'computed)
+                                  (and (consp val) (eq (car val) 'known))))
+                 (let ((merged (lispm-security--merge-callee
+                                (cdr (assq var cur)) val)))
+                   (push (cons var merged) taints)
+                   (push (cons var merged) cur))))
              (setq rest (cddr rest)))
            taints))
         ((or 'lambda 'closure 'defun 'defmacro 'defsubst 'cl-defun 'cl-defmacro

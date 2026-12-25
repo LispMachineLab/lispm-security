@@ -609,12 +609,17 @@ Helps with things.
     (should-not (lispm-security-test--of
                  'computed-call
                  (scan "(defun my-apply (cb x) (funcall cb x))\n(let ((g (lambda (x) x))) (funcall g 1))")))
-    ;; 9. Top-level defconst pointing to a known sensitive function.
-    (let ((findings (lispm-security-test--of
-                     'process
-                     (scan "(defconst my-exec #'call-process)\n(defun my-run (cmd) (funcall my-exec cmd))"))))
-      (should findings)
-      (should (seq-some (lambda (f) (eq (plist-get f :severity) 'medium)) findings)))))
+    ;; 9. Top-level defconst and local let/branch-setq pointing to a known sensitive function.
+    (dolist (code '("(defconst my-exec #'call-process)\n(defun my-run (cmd) (funcall my-exec cmd))"
+                    "(let ((f #'call-process)) (funcall f cmd))"
+                    "(let (f) (when t (setq f #'call-process)) (funcall f cmd))"))
+      (let ((findings (lispm-security-test--of 'process (scan code))))
+        (should findings)
+        (should (seq-some (lambda (f) (eq (plist-get f :severity) 'medium)) findings))))
+    ;; 10. Discarded intern in an if else-progn does not taint the returned safe function.
+    (should-not (lispm-security-test--of
+                 'computed-call
+                 (scan "(let ((f (if nil #'identity (intern \"tag\") #'ignore))) (funcall f 1))")))))
 
 (ert-deftest lispm-security-test-elisp-instructions-apart ()
   "The text rules read a LispM skill's instructions without its code, kept
