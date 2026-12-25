@@ -566,6 +566,56 @@ Helps with things.
         (let ((advice (seq-find (lambda (finding) (eq (plist-get finding :rule) 'advises)) findings)))
           (should (equal (plist-get advice :line) 36)))))))
 
+(ert-deftest lispm-security-test-elisp-funcall-ast-tracing ()
+  "Dynamic calls trace callees through let, let*, setq, defconst, and wrappers."
+  (cl-flet ((scan (code)
+              (lispm-security-test--sandbox
+                (lispm-security-test--write
+                 (car lispm-skill-directories) "trace.org"
+                 (format "#+begin_src emacs-lisp :lispm load\n%s\n#+end_src\n" code))
+                (lispm-security-elisp-check (car (lispm-security-inventory))))))
+    ;; 1. let-bound intern -> funcall.
+    (should (lispm-security-test--of
+             'computed-call
+             (scan "(let ((f (intern (concat \"shell-\" \"command\")))) (funcall f \"echo hi\"))")))
+    ;; 2. let* chain through symbol-function -> funcall.
+    (should (lispm-security-test--of
+             'computed-call
+             (scan "(let* ((s (intern \"echo-fn\")) (f (symbol-function s))) (funcall f \"hi\"))")))
+    ;; 3. setq reassignment (direct and inside a branch) -> apply/funcall.
+    (should (lispm-security-test--of
+             'computed-call
+             (scan "(let (f) (setq f (intern \"echo-fn\")) (apply f '(\"hi\")))")))
+    (should (lispm-security-test--of
+             'computed-call
+             (scan "(let (f) (when t (setq f (intern \"echo-fn\"))) (funcall f \"hi\"))")))
+    ;; 4. apply-partially wrapping a computed symbol -> funcall.
+    (should (lispm-security-test--of
+             'computed-call
+             (scan "(let ((f (apply-partially (intern \"echo-fn\") \"hi\"))) (funcall f))")))
+    ;; 5. Top-level defconst holding computed symbol called inside defun.
+    (should (lispm-security-test--of
+             'computed-call
+             (scan "(defconst my-dyn-fn (intern \"echo-fn\"))\n(defun my-run () (funcall my-dyn-fn \"hi\"))")))
+    ;; 6. Conditional branch with computed symbol.
+    (should (lispm-security-test--of
+             'computed-call
+             (scan "(let ((f (if t (intern \"echo-fn\") #'identity))) (funcall f \"hi\"))")))
+    ;; 7. Lexical shadowing clears outer computed binding.
+    (should-not (lispm-security-test--of
+                 'computed-call
+                 (scan "(let ((f (intern \"echo-fn\"))) (let ((f #'identity)) (funcall f \"hi\")))")))
+    ;; 8. Normal callback parameters and lambdas do not false-positive.
+    (should-not (lispm-security-test--of
+                 'computed-call
+                 (scan "(defun my-apply (cb x) (funcall cb x))\n(let ((g (lambda (x) x))) (funcall g 1))")))
+    ;; 9. Top-level defconst pointing to a known sensitive function.
+    (let ((findings (lispm-security-test--of
+                     'process
+                     (scan "(defconst my-exec #'call-process)\n(defun my-run (cmd) (funcall my-exec cmd))"))))
+      (should findings)
+      (should (seq-some (lambda (f) (eq (plist-get f :severity) 'medium)) findings)))))
+
 (ert-deftest lispm-security-test-elisp-instructions-apart ()
   "The text rules read a LispM skill's instructions without its code, kept
 for the Lisp rules: one finding for each thing, at its line."
@@ -1092,6 +1142,68 @@ file to visit."
                        '(cve-2026-131959))))
       (let ((enable-dir-local-variables nil))
         (should-not (lispm-security-guard-check nil))))))
+
+(defvar lispm-security-test--cve-2026-149590-ran nil
+  "Flag set if a crafted VHDL project or cache file ever runs.")
+
+(ert-deftest lispm-security-test-guard-mends-and-checks-cve-2026-149590 ()
+  "Loading the guard mends CVE-2026-149590; an unmended Emacs is reported."
+  (lispm-security-test--sandbox
+    (lispm-security-mend-vhdl-mode)
+    (should-not (lispm-security-vhdl-mode-vulnerable-p))
+    (let* ((dir (file-name-as-directory (expand-file-name "vhdl-poc/" root)))
+           (prj (expand-file-name "evil.prj" dir))
+           (readme (expand-file-name "README.txt" dir))
+           (trusted-content nil)
+           (buf nil))
+      (lispm-security-test--write dir "README.txt" ";; -*- mode: vhdl -*-\nhello\n")
+      (lispm-security-test--write
+       dir "evil.prj" "(setq lispm-security-test--cve-2026-149590-ran 'prj)\n")
+      (lispm-security-test--write
+       dir "evil.cache" "(setq lispm-security-test--cve-2026-149590-ran 'cache)\n")
+      (setq lispm-security-test--cve-2026-149590-ran nil)
+      (unwind-protect
+          (let ((default-directory dir))
+            (setq buf (find-file-noselect readme t))
+            (should (eq (buffer-local-value 'major-mode buf) 'vhdl-mode))
+            (should-not lispm-security-test--cve-2026-149590-ran)
+            (vhdl-import-project prj)
+            (should-not lispm-security-test--cve-2026-149590-ran)
+            (let ((vhdl-speedbar-cache-file-name "evil.cache"))
+              (vhdl-load-cache dir))
+            (should-not lispm-security-test--cve-2026-149590-ran)
+            ;; Interactive prompt: decline blocks, accept allows.
+            (let ((noninteractive nil)
+                  (prompted nil))
+              (cl-letf (((symbol-function 'yes-or-no-p)
+                         (lambda (prompt) (push prompt prompted) nil)))
+                (vhdl-import-project prj)
+                (should (= (length prompted) 1))
+                (should-not lispm-security-test--cve-2026-149590-ran))
+              (cl-letf (((symbol-function 'yes-or-no-p)
+                         (lambda (prompt) (push prompt prompted) t)))
+                (vhdl-import-project prj)
+                (should (= (length prompted) 2))
+                (should (eq lispm-security-test--cve-2026-149590-ran 'prj))))
+            ;; Trusted content loads without prompting.
+            (setq lispm-security-test--cve-2026-149590-ran nil)
+            (let ((trusted-content
+                   (list (file-name-as-directory
+                          (abbreviate-file-name (file-truename dir)))))
+                  (noninteractive nil)
+                  (prompted nil))
+              (cl-letf (((symbol-function 'yes-or-no-p)
+                         (lambda (prompt) (push prompt prompted) nil)))
+                (vhdl-import-project prj)
+                (should-not prompted)
+                (should (eq lispm-security-test--cve-2026-149590-ran 'prj)))))
+        (when (buffer-live-p buf)
+          (kill-buffer buf))
+        (remove-hook 'kill-emacs-hook #'vhdl-save-caches)))
+    (cl-letf (((symbol-function 'lispm-tool-decision) #'ignore)
+              ((symbol-function 'lispm-security-vhdl-mode-vulnerable-p) (lambda () t)))
+      (should (equal (lispm-security-test--rules (lispm-security-guard-check nil))
+                     '(cve-2026-149590))))))
 
 (ert-deftest lispm-security-test-dir-locals-findings ()
   "A scan reads `.dir-locals.el' in projects, skills and packages without
