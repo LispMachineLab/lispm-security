@@ -202,9 +202,9 @@ or is nil."
        (lispm-security--bare (cadr form))))
 
 (defun lispm-security--contains-call (form functions)
-  "Non-nil if FORM calls one of FUNCTIONS somewhere, outside quoted data."
+  "Non-nil if FORM calls one of FUNCTIONS outside quoted or lambda forms."
   (and (consp form)
-       (not (eq (lispm-security--bare (car form)) 'quote))
+       (not (memq (lispm-security--bare (car form)) '(quote lambda closure function)))
        (or (memq (lispm-security--bare (car form)) functions)
            (seq-some (lambda (sub) (lispm-security--contains-call sub functions))
                      (ignore-errors (append form nil))))))
@@ -579,23 +579,36 @@ DEF-ENV, when non-nil, supplies joined top-level bindings to deferred bodies."
   "The rule of `lispm-security-elisp-calls' FUNCTION falls under, or nil."
   (seq-find (lambda (rule) (memq function (nth 4 rule))) lispm-security-elisp-calls))
 
-(defun lispm-security--uses (form)
-  "The functions of `lispm-security-elisp-calls' FORM calls or names."
+(defun lispm-security--dynamic-known (head arguments env)
+  "Known callee symbols resolved for a dynamic call HEAD with ARGUMENTS in ENV."
+  (when (memq head lispm-security-elisp-dynamic-calls)
+    (let ((callee (lispm-security--expr-callee (car arguments) env 0)))
+      (when (and (consp callee) (eq (car callee) 'known))
+        (cdr callee)))))
+
+(defun lispm-security--uses (form &optional env)
+  "The functions of `lispm-security-elisp-calls' FORM calls or names.
+ENV supplies initial lexical or top-level callee bindings."
   (let (uses)
-    (lispm-security--walk
-     form
-     (lambda (head arguments _)
-       (dolist (function (cons head (lispm-security--function-names head arguments)))
-         (when (lispm-security--call-rule function) (push function uses)))))
+    (lispm-security--walk-env
+     form env
+     (lambda (head arguments _ cur-env)
+       (dolist (function (append (cons head (lispm-security--function-names head arguments))
+                                 (lispm-security--dynamic-known head arguments cur-env)))
+         (when (lispm-security--call-rule function) (push function uses))))
+     env)
     (delete-dups uses)))
 
-(defun lispm-security--calls (form)
-  "The functions FORM calls by name, directly or named as data."
+(defun lispm-security--calls (form &optional env)
+  "The functions FORM calls by name, directly, named as data, or via ENV."
   (let (calls)
-    (lispm-security--walk
-     form
-     (lambda (head arguments _)
-       (setq calls (append (cons head (lispm-security--function-names head arguments)) calls))))
+    (lispm-security--walk-env
+     form env
+     (lambda (head arguments _ cur-env)
+       (setq calls (append (cons head (lispm-security--function-names head arguments))
+                           (lispm-security--dynamic-known head arguments cur-env)
+                           calls)))
+     env)
     (delete-dups calls)))
 
 (defun lispm-security--definitions (forms)
@@ -645,12 +658,13 @@ written, or runs a command line written out whole."
     (when-let* ((index (alist-get head lispm-security-elisp-program-argument)))
       (stringp (nth index arguments)))))
 
-(defun lispm-security--computed-programs (form)
-  "The functions FORM starts programs with that it does not name as written."
+(defun lispm-security--computed-programs (form &optional env)
+  "The functions FORM starts programs with that it does not name as written.
+ENV supplies initial lexical or top-level callee bindings."
   (let (computed)
-    (lispm-security--walk
-     form
-     (lambda (head arguments _)
+    (lispm-security--walk-env
+     form env
+     (lambda (head arguments _ cur-env)
        (when (and (or (eq head 'make-process) (assq head lispm-security-elisp-program-argument))
                   (not (lispm-security--fixed-program-p head arguments)))
          (push head computed))
@@ -662,17 +676,24 @@ written, or runs a command line written out whole."
            (unless (and (memq head '(apply funcall))
                         (eq (lispm-security--named (car arguments)) named)
                         (lispm-security--fixed-program-p named (cdr arguments)))
-             (push named computed))))))
+             (push named computed))))
+       ;; Traced through a variable binding into funcall/apply.
+       (dolist (named (lispm-security--dynamic-known head arguments cur-env))
+         (when (and (or (eq named 'make-process) (assq named lispm-security-elisp-program-argument))
+                    (not (and (memq head '(apply funcall))
+                              (lispm-security--fixed-program-p named (cdr arguments)))))
+           (push named computed))))
+     env)
     (delete-dups computed)))
 
-(defun lispm-security--transitive (collect body definitions)
+(defun lispm-security--transitive (collect body definitions &optional env)
   "What COLLECT finds in BODY and in the functions of DEFINITIONS it calls.
-COLLECT is called with each form and returns a list."
+COLLECT is called with (FORM ENV) and returns a list."
   (let ((seen nil) (found nil) (pending (list body)))
     (while pending
-      (let ((form (pop pending)))
-        (setq found (append (funcall collect form) found))
-        (dolist (called (lispm-security--calls form))
+      (let ((forms (pop pending)))
+        (setq found (append (funcall collect (cons 'progn forms) env) found))
+        (dolist (called (lispm-security--calls (cons 'progn forms) env))
           (when-let* (((not (memq called seen)))
                       (definition (assq called definitions)))
             (push called seen)
@@ -795,7 +816,7 @@ library's.")))))
 beyond any call of the skill's tools."))
              ;; Its tools.
              (when (eq head 'lispm-deftool)
-               (setq findings (append (lispm-security--tool-findings item call definitions file line-of)
+               (setq findings (append (lispm-security--tool-findings item call definitions file line-of top-env)
                                       findings)))))
          top-env))
     (nreverse findings)))
@@ -870,10 +891,11 @@ beyond any call of the skill's tools."))
         ((eq head 'define-advice) (lispm-security--bare (car arguments)))
         ((memq head lispm-security-elisp-definers) (lispm-security--bare (car arguments)))))
 
-(defun lispm-security--tool-findings (item call definitions file line-of)
+(defun lispm-security--tool-findings (item call definitions file line-of &optional env)
   "Findings of the tool CALL defines, (lispm-deftool NAME PARAMS DOC . BODY).
 DEFINITIONS are the skill's functions, whose uses its tools' count;
-ITEM, FILE and LINE-OF as for `lispm-security--elisp-findings'."
+ENV supplies top-level callee bindings; ITEM, FILE and LINE-OF as for
+`lispm-security--elisp-findings'."
   (let* ((name (lispm-security--bare (nth 1 call)))
          (body (nthcdr 4 call))
          (class 'read)
@@ -884,7 +906,7 @@ ITEM, FILE and LINE-OF as for `lispm-security--elisp-findings'."
       (when (eq (lispm-security--bare (car body)) :permission)
         (setq class (or (lispm-security--bare (cadr body)) class)))
       (setq body (cddr body)))
-    (let* ((uses (lispm-security--transitive #'lispm-security--uses body definitions))
+    (let* ((uses (lispm-security--transitive #'lispm-security--uses body definitions env))
            (needed (lispm-security--class-of uses))
            (unasked (memq class lispm-security-unasked-classes)))
       (when (and needed (> (alist-get needed lispm-security-class-rank 0)
@@ -894,7 +916,7 @@ ITEM, FILE and LINE-OF as for `lispm-security--elisp-findings'."
         ;; whatever the computing makes of the model's arguments.
         (let* ((computed (or (eq needed 'exec)
                              (lispm-security--transitive #'lispm-security--computed-programs
-                                                         body definitions)))
+                                                         body definitions env)))
                (severity (cond ((and unasked (memq needed '(shell exec))) (if computed 'critical 'medium))
                                (unasked 'high)
                                (t 'low))))
