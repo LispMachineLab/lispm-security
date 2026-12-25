@@ -4,7 +4,7 @@
 
 ;; Author: Ryan.K
 ;; URL: https://github.com/LispMachineLab/lispm-security
-;; Version: 0.5.2
+;; Version: 0.5.3
 ;; Package-Requires: ((emacs "30.1") (lispm-ui "0.12.0"))
 ;; Keywords: tools, processes
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
