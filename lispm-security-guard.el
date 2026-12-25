@@ -369,8 +369,6 @@ KEEP-MODE-IF-SAME and DIR-LOCAL follow `set-auto-mode--apply-alist'."
   "Return non-nil when `vhdl-mode' lacks the CVE-2026-149590 guard."
   (not (or (and (featurep 'vhdl-mode)
                 (fboundp 'vhdl--prompt-and-load))
-           (and (not (featurep 'vhdl-mode))
-                (fboundp 'file-trusted-content-p))
            (and (advice-member-p #'lispm-security-guard--vhdl-around
                                  'vhdl-import-project)
                 (advice-member-p #'lispm-security-guard--vhdl-around
@@ -404,12 +402,14 @@ Uses `file-trusted-content-p' when Emacs provides it; otherwise evaluates
 
 (defun lispm-security-guard--vhdl-around (orig &rest args)
   "Guard `load-file' calls inside ORIG with ARGS against CVE-2026-149590."
-  (let ((orig-load-file (symbol-function 'load-file)))
-    (cl-letf (((symbol-function 'load-file)
-               (lambda (file-name)
-                 (lispm-security-guard--vhdl-load-file
-                  orig-load-file file-name))))
-      (apply orig args))))
+  (if (fboundp 'vhdl--prompt-and-load)
+      (apply orig args)
+    (let ((orig-load-file (symbol-function 'load-file)))
+      (cl-letf (((symbol-function 'load-file)
+                 (lambda (file-name)
+                   (lispm-security-guard--vhdl-load-file
+                    orig-load-file file-name))))
+        (apply orig args)))))
 
 (defun lispm-security-mend-vhdl-mode ()
   "Mend CVE-2026-149590 in an unpatched Emacs before 31.2."

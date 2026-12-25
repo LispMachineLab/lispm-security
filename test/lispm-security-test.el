@@ -619,7 +619,41 @@ Helps with things.
     ;; 10. Discarded intern in an if else-progn does not taint the returned safe function.
     (should-not (lispm-security-test--of
                  'computed-call
-                 (scan "(let ((f (if nil #'identity (intern \"tag\") #'ignore))) (funcall f 1))")))))
+                 (scan "(let ((f (if nil #'identity (intern \"tag\") #'ignore))) (funcall f 1))")))
+    ;; 11. Dotted cl-defmacro parameter list does not crash the scan.
+    (should (lispm-security-test--of
+             'process
+             (scan "(cl-defmacro my-m (x . xs) `(list ,x ,@xs))\n(call-process cmd)")))
+    ;; 12. Assignments inside a returned let/progn expression are preserved.
+    (should (lispm-security-test--of
+             'computed-call
+             (scan "(funcall (let (f) (setq f (intern name)) f) \"hi\")")))
+    (should (lispm-security-test--of
+             'computed-call
+             (scan "(funcall (progn (setq f (intern name)) f) \"hi\")")))
+    ;; 13. Singleton (VALUEFORM) test in when-let* is still scanned.
+    (should (lispm-security-test--of
+             'process
+             (scan "(when-let* (((call-process cmd))) (message \"done\"))")))
+    ;; 14. Top-level calls resolve at their source position (later setq does not erase earlier taint).
+    (should (lispm-security-test--of
+             'computed-call
+             (scan "(setq f (intern name))\n(funcall f \"hi\")\n(setq f #'identity)")))
+    (should-not (lispm-security-test--of
+                 'computed-call
+                 (scan "(setq f #'identity)\n(funcall f \"hi\")\n(setq f (intern name))")))
+    ;; 15. Branch assignments join instead of letting the second branch overwrite the first.
+    (should (lispm-security-test--of
+             'computed-call
+             (scan "(let (f) (if flag (setq f (intern name)) (setq f #'identity)) (funcall f \"hi\"))")))
+    ;; 16. All known callees across conditional branches are retained.
+    (should (lispm-security-test--of
+             'process
+             (scan "(let* ((run #'call-process) (f (if flag #'identity run))) (funcall f cmd))")))
+    ;; 17. Lambda returning intern is not itself a computed callee.
+    (should-not (lispm-security-test--of
+                 'computed-call
+                 (scan "(let ((f (lambda (s) (intern s)))) (funcall f \"tag\"))")))))
 
 (ert-deftest lispm-security-test-elisp-instructions-apart ()
   "The text rules read a LispM skill's instructions without its code, kept
