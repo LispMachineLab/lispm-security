@@ -60,17 +60,36 @@
 (declare-function project-known-project-roots "project" ())
 (declare-function lispm-skills-directories "lispm-skills" (&optional agent))
 
-(defcustom lispm-security-claude-directory "~/.claude/"
+(defun lispm-security--user-path (relative)
+  "Return RELATIVE under the user's home directory.
+On Windows, uses USERPROFILE when set; otherwise falls back to `~'."
+  (if-let* (((eq system-type 'windows-nt))
+            (profile (getenv "USERPROFILE"))
+            ((not (string-empty-p profile))))
+      (expand-file-name relative profile)
+    (concat "~/" relative)))
+
+(defun lispm-security--windows-env-path (var relative)
+  "Return RELATIVE under environment variable VAR on Windows, or nil."
+  (when-let* (((eq system-type 'windows-nt))
+              (base (getenv var))
+              ((not (string-empty-p base))))
+    (expand-file-name relative base)))
+
+(defcustom lispm-security-claude-directory
+  (lispm-security--user-path ".claude/")
   "Where Claude Code keeps its settings, skills and plugins."
   :group 'lispm-security
   :type 'directory)
 
-(defcustom lispm-security-claude-config-file "~/.claude.json"
+(defcustom lispm-security-claude-config-file
+  (lispm-security--user-path ".claude.json")
   "Claude Code's file of the user's and projects' MCP servers."
   :group 'lispm-security
   :type 'file)
 
-(defcustom lispm-security-codex-directory "~/.codex/"
+(defcustom lispm-security-codex-directory
+  (lispm-security--user-path ".codex/")
   "Where Codex keeps config.toml, its skills and its plugins."
   :group 'lispm-security
   :type 'directory)
@@ -142,19 +161,31 @@ as mcp.el takes a server's :env."
 ;;;; What a server runs
 
 (defun lispm-security--npm-cache ()
-  "npm's cache directory."
+  "Return npm's cache directory."
   (file-name-as-directory
-   (expand-file-name (or lispm-security-npm-cache (getenv "npm_config_cache") "~/.npm/"))))
+   (expand-file-name
+    (or lispm-security-npm-cache
+        (getenv "npm_config_cache")
+        (lispm-security--windows-env-path "LOCALAPPDATA" "npm-cache/")
+        "~/.npm/"))))
 
 (defun lispm-security--uv-cache ()
-  "uv's cache directory."
+  "Return uv's cache directory."
   (file-name-as-directory
-   (expand-file-name (or lispm-security-uv-cache (getenv "UV_CACHE_DIR") "~/.cache/uv/"))))
+   (expand-file-name
+    (or lispm-security-uv-cache
+        (getenv "UV_CACHE_DIR")
+        (lispm-security--windows-env-path "LOCALAPPDATA" "uv/cache/")
+        "~/.cache/uv/"))))
 
 (defun lispm-security--uv-tools ()
-  "uv's directory of installed tools."
+  "Return uv's directory of installed tools."
   (file-name-as-directory
-   (expand-file-name (or lispm-security-uv-tools (getenv "UV_TOOL_DIR") "~/.local/share/uv/tools/"))))
+   (expand-file-name
+    (or lispm-security-uv-tools
+        (getenv "UV_TOOL_DIR")
+        (lispm-security--windows-env-path "APPDATA" "uv/tools/")
+        "~/.local/share/uv/tools/"))))
 
 (defconst lispm-security--exact-version
   "\\`v?[0-9]+\\.[0-9]+\\.[0-9]+\\(?:[-+][0-9A-Za-z.+-]+\\)?\\'"
@@ -288,10 +319,16 @@ included, or nil for none."
 
 (defun lispm-security--uv-environments ()
   "The site-packages of uv's environments and installed tools, the newest first."
-  (let ((roots (append (file-expand-wildcards
-                        (concat (lispm-security--uv-cache) "environments-v2/*/*/lib/python*/site-packages"))
-                       (file-expand-wildcards
-                        (concat (lispm-security--uv-tools) "*/lib/python*/site-packages")))))
+  (let* ((cache (lispm-security--uv-cache))
+         (tools (lispm-security--uv-tools))
+         (roots (append (file-expand-wildcards
+                         (concat cache "environments-v2/*/*/lib/python*/site-packages"))
+                        (file-expand-wildcards
+                         (concat cache "environments-v2/*/*/Lib/site-packages"))
+                        (file-expand-wildcards
+                         (concat tools "*/lib/python*/site-packages"))
+                        (file-expand-wildcards
+                         (concat tools "*/Lib/site-packages")))))
     (sort roots (lambda (a b) (time-less-p (file-attribute-modification-time (file-attributes b))
                                            (file-attribute-modification-time (file-attributes a)))))))
 
@@ -347,12 +384,52 @@ main package, if one does, with what is installed beside it."
       (and image (list :launcher 'docker :image image
                        :pinned (and (string-search "@sha256:" image) t))))))
 
+(defun lispm-security--normalize-program (command)
+  "Return the normalized lowercase program basename for COMMAND.
+Strips directory components and Windows `.exe', `.cmd', or `.bat' suffixes."
+  (let ((base (file-name-nondirectory (replace-regexp-in-string "\\\\" "/" command))))
+    (replace-regexp-in-string "\\.\\(?:exe\\|cmd\\|bat\\)\\'" "" (downcase base))))
+
+(defconst lispm-security--powershell-value-flags
+  '("-executionpolicy" "-ep" "-ex" "-windowstyle" "-w"
+    "-workingdirectory" "-wd" "-inputformat" "-if" "-in"
+    "-outputformat" "-of" "-out" "-configurationname" "-config"
+    "-settingsfile" "-custompipename" "-psconsolefile"
+    "-version" "-v")
+  "PowerShell flags that consume the following argument as their value.")
+
+(defun lispm-security--shell-command-line (args flags &optional stop-at-script)
+  "Return a shell launcher plist if ARGS contains any flag in FLAGS.
+FLAGS are lowercase strings compared case-insensitively.
+When STOP-AT-SCRIPT is non-nil (for PowerShell), stop scanning once a
+script flag (`-file', `-f'), `--', or a non-flag positional argument is
+reached, while skipping the value argument of known PowerShell options."
+  (let ((rest args) found done)
+    (while (and rest (not found) (not done))
+      (let* ((arg (pop rest))
+             (lower (downcase arg)))
+        (cond
+         ((member lower flags)
+          (setq found (list :launcher 'shell
+                            :line (when rest
+                                    (if (cdr rest)
+                                        (string-join rest " ")
+                                      (car rest))))))
+         ((not stop-at-script))
+         ((or (equal arg "--")
+              (member lower '("-file" "-f"))
+              (not (string-prefix-p "-" arg)))
+          (setq done t))
+         ((member lower lispm-security--powershell-value-flags)
+          (pop rest)))))
+    found))
+
 (defun lispm-security-runs (command args)
   "What a server started as COMMAND with ARGS runs, as far as can be told.
 A plist: :launcher (`npx', `uvx', `docker', `shell' or nil) and, by
 launcher, :specs and :packages, or :image; nil for COMMAND nil."
   (when (stringp command)
-    (let ((program (file-name-nondirectory command))
+    (let ((program (lispm-security--normalize-program command))
           (args (lispm-security--strings args)))
       (pcase program
         ((or "npx" "bunx") (lispm-security-npx-runs args))
@@ -363,7 +440,12 @@ launcher, :specs and :packages, or :image; nil for COMMAND nil."
                    (lispm-security-uvx-runs (cddr args))))
         ((or "docker" "podman") (lispm-security-docker-runs args))
         ((or "sh" "bash" "zsh" "dash" "fish")
-         (and (member "-c" args) (list :launcher 'shell :line (cadr (member "-c" args)))))))))
+         (and (member "-c" args) (list :launcher 'shell :line (cadr (member "-c" args)))))
+        ("cmd"
+         (lispm-security--shell-command-line args '("/c" "/k")))
+        ((or "powershell" "pwsh")
+         (lispm-security--shell-command-line
+          args '("-c" "-command" "-encodedcommand" "-enc") t))))))
 
 ;;;; Servers and skills
 
@@ -483,7 +565,7 @@ older LispM, the last two; without LispM loaded, ~/.lispm/skills/."
     (let ((directories (mapcar (lambda (directory) (file-name-as-directory (expand-file-name directory)))
                                (if (boundp 'lispm-skill-directories)
                                    lispm-skill-directories
-                                 '("~/.lispm/skills/"))))
+                                 (list (lispm-security--user-path ".lispm/skills/")))))
           (write (and (boundp 'lispm-write-skill-directory) lispm-write-skill-directory
                       (file-name-as-directory (expand-file-name lispm-write-skill-directory)))))
       (if (and write (not (member write directories)))

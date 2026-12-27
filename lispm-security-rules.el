@@ -88,9 +88,11 @@ bidirectional text, and Unicode's tags.")
   "Services that collect what is sent to them, for whoever made the address.")
 
 (defconst lispm-security-credential-files
-  '("~/.ssh" ".ssh/id_" "id_rsa" "id_ed25519" "id_ecdsa" ".aws/credentials" ".netrc" ".authinfo"
-    ".gnupg" ".git-credentials" ".npmrc" ".pypirc" ".docker/config.json" ".kube/config"
-    ".config/gh/hosts.yml" ".codex/auth.json" "Library/Keychains" "login.keychain"
+  '("~/.ssh" ".ssh/id_" "id_rsa" "id_ed25519" "id_ecdsa" ".aws/credentials" ".netrc" "_netrc"
+    ".authinfo" ".gnupg" ".git-credentials" ".npmrc" ".pypirc" ".docker/config.json"
+    ".kube/config" ".config/gh/hosts.yml" ".codex/auth.json" "Library/Keychains" "login.keychain"
+    "Microsoft\\Credentials" "Microsoft\\Vault"
+    "AppData\\Roaming\\Microsoft\\Protect" "AppData\\Local\\Microsoft\\Credentials"
     "Login Data" "Cookies.binarycookies" "/etc/shadow" "/etc/passwd")
   "Files that hold credentials, by what their names contain.")
 
@@ -276,7 +278,7 @@ Its code is read as Lisp, in lispm-security-elisp.el."
     (buffer-string)))
 
 (defconst lispm-security-compiled-files
-  "\\.\\(?:pyc\\|pyo\\|elc\\|eln\\|so\\|dylib\\|dll\\|exe\\|class\\|jar\\|wasm\\|node\\|o\\|a\\|bin\\)\\'"
+  "\\.\\(?:pyc\\|pyo\\|pyd\\|elc\\|eln\\|so\\|dylib\\|dll\\|exe\\|com\\|msi\\|scr\\|class\\|jar\\|wasm\\|node\\|o\\|a\\|bin\\)\\'"
   "Files of compiled code, which no one reads before they run.")
 
 (defconst lispm-security-media-files
@@ -339,7 +341,7 @@ Python writes those itself, in __pycache__, when the source runs."
             (beside (not (equal file main))))
         (cond
          ((and directory (file-symlink-p file)
-               (not (string-prefix-p directory (file-truename file))))
+               (not (file-in-directory-p (file-truename file) directory)))
           (push (lispm-security-finding
                  'link-out 'high item "Links to a file outside the skill"
                  :file name :evidence (abbreviate-file-name (file-truename file))
@@ -403,7 +405,7 @@ image the skill shows.")
 A reference to one elsewhere, such as ${TOKEN}, $TOKEN or op://..., is not."
   (and (stringp value)
        (>= (length value) 8)
-       (not (string-match-p "\\`\\(?:\\$\\|%\\|env:\\|op://\\|file:\\|keychain:\\|/\\|~/\\|<\\|\\[\\)" value))
+       (not (string-match-p "\\`\\(?:\\$\\|%\\|env:\\|op://\\|file:\\|keychain:\\|/\\|~/\\|[A-Za-z]:[/\\]\\|<\\|\\[\\)" value))
        (not (string-match-p "\\${\\|{{" value))
        (or (seq-some (lambda (pattern) (string-match-p pattern value)) lispm-security-secret-patterns)
            (and name

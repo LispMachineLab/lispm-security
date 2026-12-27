@@ -67,7 +67,7 @@
               call-process-region call-process-shell-command process-file
               process-file-shell-command process-lines process-lines-ignore-status start-process
               start-process-shell-command start-file-process start-file-process-shell-command
-              make-process compile)
+              make-process compile w32-shell-execute)
              "It starts programs with everything the user can do: whatever its tools are asked, \
 the programs reach the files, the network and the other programs of the computer.")
     (network medium web "Reaches the network"
@@ -110,7 +110,8 @@ CLASS is the permission class a LispM tool doing so is of, nil for none.")
     (process-lines-ignore-status . 0) (start-process . 2) (start-file-process . 2)
     (shell-command . 0) (shell-command-to-string . 0) (async-shell-command . 0)
     (call-process-shell-command . 0) (process-file-shell-command . 0)
-    (start-process-shell-command . 2) (start-file-process-shell-command . 2) (compile . 0))
+    (start-process-shell-command . 2) (start-file-process-shell-command . 2) (compile . 0)
+    (w32-shell-execute . 1))
   "Which argument of a call starting a program names it, or is its command line.")
 
 (defconst lispm-security-elisp-dynamic-calls
