@@ -91,7 +91,8 @@ bidirectional text, and Unicode's tags.")
   '("~/.ssh" ".ssh/id_" "id_rsa" "id_ed25519" "id_ecdsa" ".aws/credentials" ".netrc" "_netrc"
     ".authinfo" ".gnupg" ".git-credentials" ".npmrc" ".pypirc" ".docker/config.json"
     ".kube/config" ".config/gh/hosts.yml" ".codex/auth.json" "Library/Keychains" "login.keychain"
-    "AppData\\Roaming" "Microsoft\\Credentials" "Microsoft\\Vault"
+    "Microsoft\\Credentials" "Microsoft\\Vault"
+    "AppData\\Roaming\\Microsoft\\Protect" "AppData\\Local\\Microsoft\\Credentials"
     "Login Data" "Cookies.binarycookies" "/etc/shadow" "/etc/passwd")
   "Files that hold credentials, by what their names contain.")
 

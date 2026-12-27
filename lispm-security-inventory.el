@@ -390,19 +390,38 @@ Strips directory components and Windows `.exe', `.cmd', or `.bat' suffixes."
   (let ((base (file-name-nondirectory (replace-regexp-in-string "\\\\" "/" command))))
     (replace-regexp-in-string "\\.\\(?:exe\\|cmd\\|bat\\)\\'" "" (downcase base))))
 
-(defun lispm-security--shell-command-line (args flags)
+(defconst lispm-security--powershell-value-flags
+  '("-executionpolicy" "-ep" "-ex" "-windowstyle" "-w"
+    "-workingdirectory" "-wd" "-inputformat" "-if" "-in"
+    "-outputformat" "-of" "-out" "-configurationname" "-config"
+    "-settingsfile" "-custompipename" "-psconsolefile"
+    "-version" "-v")
+  "PowerShell flags that consume the following argument as their value.")
+
+(defun lispm-security--shell-command-line (args flags &optional stop-at-script)
   "Return a shell launcher plist if ARGS contains any flag in FLAGS.
-FLAGS are lowercase strings compared case-insensitively."
-  (let ((rest args) found)
-    (while (and rest (not found))
-      (if (member (downcase (car rest)) flags)
-          (let ((after (cdr rest)))
-            (setq found (list :launcher 'shell
-                              :line (when after
-                                      (if (cdr after)
-                                          (string-join after " ")
-                                        (car after))))))
-        (setq rest (cdr rest))))
+FLAGS are lowercase strings compared case-insensitively.
+When STOP-AT-SCRIPT is non-nil (for PowerShell), stop scanning once a
+script flag (`-file', `-f'), `--', or a non-flag positional argument is
+reached, while skipping the value argument of known PowerShell options."
+  (let ((rest args) found done)
+    (while (and rest (not found) (not done))
+      (let* ((arg (pop rest))
+             (lower (downcase arg)))
+        (cond
+         ((member lower flags)
+          (setq found (list :launcher 'shell
+                            :line (when rest
+                                    (if (cdr rest)
+                                        (string-join rest " ")
+                                      (car rest))))))
+         ((not stop-at-script))
+         ((or (equal arg "--")
+              (member lower '("-file" "-f"))
+              (not (string-prefix-p "-" arg)))
+          (setq done t))
+         ((member lower lispm-security--powershell-value-flags)
+          (pop rest)))))
     found))
 
 (defun lispm-security-runs (command args)
@@ -425,7 +444,8 @@ launcher, :specs and :packages, or :image; nil for COMMAND nil."
         ("cmd"
          (lispm-security--shell-command-line args '("/c" "/k")))
         ((or "powershell" "pwsh")
-         (lispm-security--shell-command-line args '("-c" "-command" "-encodedcommand" "-enc")))))))
+         (lispm-security--shell-command-line
+          args '("-c" "-command" "-encodedcommand" "-enc") t))))))
 
 ;;;; Servers and skills
 
