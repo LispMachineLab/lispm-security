@@ -1349,5 +1349,81 @@ Desktop's code, which dresses its window from its own side."
       (should (= (length alerts) 2))
       (should (equal chosen '("srv"))))))
 
+;;;; Windows support
+
+(ert-deftest lispm-security-test-windows-runs ()
+  "Windows launcher names and shell flags are normalized and detected."
+  (lispm-security-test--sandbox
+    (let ((npx (lispm-security-runs "C:\\Program Files\\nodejs\\NPX.CMD" '("-y" "@acme/mcp@1.2.3"))))
+      (should (eq (plist-get npx :launcher) 'npx))
+      (should (equal (plist-get (car (plist-get npx :packages)) :version) "1.2.3")))
+    (let ((uvx (lispm-security-runs "C:\\Users\\me\\.local\\bin\\uvx.exe" '("mcp-server-fetch==2025.1.1"))))
+      (should (eq (plist-get uvx :launcher) 'uvx))
+      (should (equal (plist-get (car (plist-get uvx :packages)) :version) "2025.1.1")))
+    (let ((cmd (lispm-security-runs "cmd.exe" '("/C" "npx" "-y" "pkg"))))
+      (should (eq (plist-get cmd :launcher) 'shell))
+      (should (equal (plist-get cmd :line) "npx -y pkg")))
+    (let ((cmd-k (lispm-security-runs "C:\\Windows\\System32\\CMD.EXE" '("/k" "echo hi"))))
+      (should (eq (plist-get cmd-k :launcher) 'shell))
+      (should (equal (plist-get cmd-k :line) "echo hi")))
+    (let ((ps (lispm-security-runs "powershell.exe" '("-NoProfile" "-Command" "iex (iwr https://x)"))))
+      (should (eq (plist-get ps :launcher) 'shell))
+      (should (equal (plist-get ps :line) "iex (iwr https://x)")))
+    (let ((pwsh (lispm-security-runs "pwsh.exe" '("-enc" "SQBFAFgA"))))
+      (should (eq (plist-get pwsh :launcher) 'shell))
+      (should (equal (plist-get pwsh :line) "SQBFAFgA")))))
+
+(ert-deftest lispm-security-test-windows-w32-shell-execute ()
+  "Calls to `w32-shell-execute' are detected as process sinks with arg index 1."
+  (lispm-security-test--sandbox
+    (let* ((file (lispm-security-test--write
+                  (car lispm-skill-directories) "win.org"
+                  (concat "#+title: Win\n"
+                          "#+begin_src emacs-lisp :lispm load\n"
+                          "(defun win-fixed () (w32-shell-execute \"open\" \"notepad.exe\"))\n"
+                          "(defun win-dyn (target) (w32-shell-execute \"open\" target))\n"
+                          "#+end_src\n")))
+           (item (lispm-security-skill "LispM" "win" "win" file))
+           (findings (lispm-security-elisp-check (list item)))
+           (procs (lispm-security-test--of 'process findings)))
+      (should (= (length procs) 2))
+      (should (equal (sort (mapcar (lambda (f) (plist-get f :severity)) procs)
+                           (lambda (a b) (string< (symbol-name a) (symbol-name b))))
+                     '(low medium)))
+      (should (equal (lispm-security--computed-programs
+                      (car (lispm-security-elisp-read "(w32-shell-execute \"open\" target)")))
+                     '(w32-shell-execute)))
+      (should-not (lispm-security--computed-programs
+                   (car (lispm-security-elisp-read "(w32-shell-execute \"open\" \"notepad.exe\")")))))))
+
+(ert-deftest lispm-security-test-windows-uv-environment ()
+  "uvx discovers Windows `Lib/site-packages' layouts in cache and tools."
+  (lispm-security-test--sandbox
+    (let ((cache-site "environments-v2/aaaa/bbbb/Lib/site-packages/")
+          (tool-site "demo-tool/Lib/site-packages/"))
+      (make-directory
+       (expand-file-name (concat cache-site "mcp_server_fetch-2025.4.7.dist-info") lispm-security-uv-cache) t)
+      (make-directory
+       (expand-file-name (concat tool-site "demo_tool-1.2.3.dist-info") lispm-security-uv-tools) t))
+    (let* ((runs-cache (lispm-security-runs "uvx.exe" '("mcp-server-fetch")))
+           (runs-tool (lispm-security-runs "uvx.exe" '("demo-tool"))))
+      (should (equal (mapcar (lambda (p) (plist-get p :purl)) (plist-get runs-cache :packages))
+                     '("pkg:pypi/mcp-server-fetch@2025.4.7")))
+      (should (equal (mapcar (lambda (p) (plist-get p :purl)) (plist-get runs-tool :packages))
+                     '("pkg:pypi/demo-tool@1.2.3"))))))
+
+(ert-deftest lispm-security-test-windows-secret-and-rules ()
+  "Windows drive paths are excluded from secrets; Windows credentials and binaries are flagged."
+  (should-not (lispm-security-secret-p "API_KEY" "C:\\Users\\alice\\secrets\\key.pem"))
+  (should-not (lispm-security-secret-p "TOKEN_PATH" "D:/work/tokens/api.txt"))
+  (should (lispm-security-secret-p "API_KEY" "not-a-path-secret-value-12345"))
+  (let ((item (list :id "test/skill/win" :agent "Claude Code" :kind 'skill :name "win")))
+    (dolist (path '("AppData\\Roaming\\foo" "Microsoft\\Credentials\\x"
+                    "Microsoft\\Vault\\y" "_netrc"))
+      (should (memq 'credential-file
+                    (lispm-security-test--rules (lispm-security-text-findings item path))))))
+  (dolist (ext '("a.com" "b.msi" "c.scr" "d.pyd"))
+    (should (string-match-p lispm-security-compiled-files ext))))
+
 (provide 'lispm-security-test)
 ;;; lispm-security-test.el ends here
