@@ -8,7 +8,8 @@ LISPM_UI ?= ../lispm-ui
 LISPM_AGENT ?= ../lispm-agent/lisp
 LISPM_AUTH ?= ../lispm-auth
 LISPM_KERNEL ?= ../lispm-kernel/lisp
-LOAD_PATH = -L . -L $(LISPM_UI) $(foreach dir,$(wildcard $(LISPM_KERNEL) $(LISPM_AUTH) $(LISPM_AGENT)),-L $(dir))
+LISPM_UI_LOAD_PATH = -L $(LISPM_UI) $(foreach dir,$(wildcard $(LISPM_UI)/src/*),-L $(dir))
+LOAD_PATH = -L . $(LISPM_UI_LOAD_PATH) $(foreach dir,$(wildcard $(LISPM_KERNEL) $(LISPM_AUTH) $(LISPM_AGENT)),-L $(dir))
 
 FILES = lispm-security.el lispm-security-toml.el lispm-security-inventory.el \
 	lispm-security-rules.el lispm-security-elisp.el lispm-security-pins.el \
@@ -25,6 +26,6 @@ test:
 # A check: the .elc files are removed again, as they would shadow the
 # sources of a checkout Emacs loads from.
 compile:
-	$(EMACS) -Q --batch -L . -L $(LISPM_UI) --eval '(setq byte-compile-error-on-warn t)' \
+	$(EMACS) -Q --batch -L . $(LISPM_UI_LOAD_PATH) --eval '(setq byte-compile-error-on-warn t)' \
 	  -f batch-byte-compile $(FILES); \
 	status=$$?; rm -f *.elc; exit $$status

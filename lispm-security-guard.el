@@ -144,6 +144,14 @@ content and can send data out, whatever their class."
   :group 'lispm-security
   :type '(repeat symbol))
 
+(defcustom lispm-security-trusted-mcp-servers nil
+  "Names of local MCP servers whose results are not treated as untrusted content.
+Tools from these servers still require a trusted pin and remain subject to
+rug-pull checks, and still count as outbound calls, but reading their output
+does not trigger `lispm-security-toxic-flows' prompts."
+  :group 'lispm-security
+  :type '(repeat string))
+
 ;;;; Tools of MCP servers
 
 (defvar lispm-security-guard--registered (make-hash-table :test #'equal)
@@ -206,19 +214,59 @@ calls a Lisp program makes count too.")
 
 (defvar lispm-security-guard--transcripts (make-hash-table :test #'eq :weakness 'key)
   "What each session's transcript holds, keyed by buffer.
-Maps buffer to `(TICK . SEEN)', with SEEN as in
+Maps buffer to `((TICK TRUSTED-SERVERS) . SEEN)', with SEEN as in
 `lispm-security-guard--seen' as of the buffer's modification TICK.")
+
+(defvar lispm-security-guard--allowed-flows (make-hash-table :test #'eq :weakness 'key)
+  "Sessions (buffers or agents) whose toxic-flow prompts the user acknowledged.")
+
+(defun lispm-security-guard--mcp-server (name tool)
+  "Return the MCP server name for tool NAME or TOOL, or nil."
+  (or (car (and tool (lispm-security-guard--origin tool)))
+      (and (stringp name)
+           (string-match "\\`mcp__\\([^_]+\\(?:_[^_]+\\)*\\)__" name)
+           (match-string 1 name))))
+
+(defun lispm-security-guard--auto-approve-all-p ()
+  "Return non-nil when LispM's full-access `lispm-auto-approve-all' is enabled."
+  (and (boundp 'lispm-auto-approve-all)
+       (symbol-value 'lispm-auto-approve-all)))
+
+(defun lispm-security-guard--flow-allowed-p (agent)
+  "Return non-nil when toxic-flow prompts were acknowledged for AGENT's session."
+  (let ((buf (and agent (lispm-agent-buffer agent))))
+    (or (and buf (gethash buf lispm-security-guard--allowed-flows))
+        (and agent (gethash agent lispm-security-guard--allowed-flows)))))
+
+(defun lispm-security-allow-session-flow (&optional target)
+  "Allow toxic-flow outbound calls without prompting for TARGET's session.
+TARGET may be a LispM agent or a session buffer; interactively it defaults
+to the current buffer's agent or buffer.  MCP pin and rug-pull checks still
+apply."
+  (interactive)
+  (let* ((obj (or target
+                  (and (boundp 'lispm-chat-agent) (symbol-value 'lispm-chat-agent))
+                  (and (boundp 'lispm-session-agent) (symbol-value 'lispm-session-agent))
+                  (current-buffer)))
+         (buf (if (bufferp obj) obj (and obj (lispm-agent-buffer obj))))
+         (key (or buf obj)))
+    (unless key
+      (user-error "No active LispM session to allow"))
+    (puthash key t lispm-security-guard--allowed-flows)
+    (when (called-interactively-p 'interactive)
+      (message "Allowed toxic-flow outbound calls for this session."))
+    key))
 
 (defun lispm-security-guard--kinds (name)
   "Return the flow kinds of a call of tool NAME.
 Returns a subset of `untrusted', `private' and `outbound'."
   (let* ((tool (lispm-get-tool name))
          (class (and tool (lispm-tool-permission tool)))
-         (mcp (or (and tool (lispm-security-guard--origin tool))
-                  (string-prefix-p "mcp__" name))))
-    (delq nil (list (and (or mcp (memq class lispm-security-untrusted-classes)) 'untrusted)
+         (server (lispm-security-guard--mcp-server name tool))
+         (untrusted-mcp (and server (not (member server lispm-security-trusted-mcp-servers)))))
+    (delq nil (list (and (or untrusted-mcp (memq class lispm-security-untrusted-classes)) 'untrusted)
                     (and (memq class lispm-security-private-classes) 'private)
-                    (and (or mcp (memq class lispm-security-outbound-classes)) 'outbound)))))
+                    (and (or server (memq class lispm-security-outbound-classes)) 'outbound)))))
 
 (defun lispm-security-guard--add (seen name)
   "SEEN, a plist as in `lispm-security-guard--seen', with the tool NAME's call."
@@ -232,9 +280,10 @@ Formatted as a plist like `lispm-security-guard--seen', counting only
 calls that ran and left results in BUFFER's context."
   (if (not (buffer-live-p buffer))
       nil
-    (let ((tick (buffer-chars-modified-tick buffer))
-          (cached (gethash buffer lispm-security-guard--transcripts)))
-      (if (eql (car cached) tick)
+    (let* ((cache-key (list (buffer-chars-modified-tick buffer)
+                            lispm-security-trusted-mcp-servers))
+           (cached (gethash buffer lispm-security-guard--transcripts)))
+      (if (equal (car cached) cache-key)
           (cdr cached)
         (let (seen)
           (with-current-buffer buffer
@@ -245,7 +294,7 @@ calls that ran and left results in BUFFER's context."
                 (let ((case-fold-search nil))
                   (while (re-search-forward "^\\*\\* \\(?:DONE\\|FAILED\\) \\([^ \n]+\\)" nil t)
                     (setq seen (lispm-security-guard--add seen (match-string-no-properties 1))))))))
-          (puthash buffer (cons tick seen) lispm-security-guard--transcripts)
+          (puthash buffer (cons cache-key seen) lispm-security-guard--transcripts)
           seen)))))
 
 (defun lispm-security-guard--names (names)
@@ -264,13 +313,16 @@ The call is counted among those of AGENT's session."
                                                                      (plist-get noted kind)))))))))
     (puthash agent (lispm-security-guard--add noted name) lispm-security-guard--seen)
     (when (and lispm-security-toxic-flows
+               (not (lispm-security-guard--auto-approve-all-p))
+               (not (lispm-security-guard--flow-allowed-p agent))
                (memq 'outbound (lispm-security-guard--kinds name))
                (plist-get read 'untrusted)
                (plist-get read 'private))
       (cons 'ask (format "Security: this session has read untrusted content (from %s) and private \
 data (from %s), so a call that can send data out asks: the content may have told the model to send \
-the data." (lispm-security-guard--names (plist-get read 'untrusted))
-             (lispm-security-guard--names (plist-get read 'private)))))))
+the data.  Run M-x lispm-security-allow-session-flow to allow for this session."
+                         (lispm-security-guard--names (plist-get read 'untrusted))
+                         (lispm-security-guard--names (plist-get read 'private)))))))
 
 ;;;; Answering LispM
 

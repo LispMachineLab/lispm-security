@@ -74,10 +74,14 @@ jobs:
       - name: Test and compile
         shell: bash
         run: |
-          emacs -Q --batch -L . -L .deps/lispm-ui -L .deps/lispm-kernel/lisp -L .deps/lispm-auth -L .deps/lispm-agent/lisp \
+          UI_LFLAGS=(-L .deps/lispm-ui)
+          for d in .deps/lispm-ui/src/*; do
+            [ -d "$d" ] && UI_LFLAGS+=(-L "$d")
+          done
+          emacs -Q --batch -L . "${UI_LFLAGS[@]}" -L .deps/lispm-kernel/lisp -L .deps/lispm-auth -L .deps/lispm-agent/lisp \
             --eval '(setq native-comp-enable-subr-trampolines nil)' \
             -l test/lispm-security-test.el -f ert-run-tests-batch-and-exit
-          emacs -Q --batch -L . -L .deps/lispm-ui \
+          emacs -Q --batch -L . "${UI_LFLAGS[@]}" \
             --eval '(setq byte-compile-error-on-warn t)' \
             -f batch-byte-compile lispm-security.el lispm-security-toml.el lispm-security-inventory.el \
             lispm-security-rules.el lispm-security-elisp.el lispm-security-pins.el \
