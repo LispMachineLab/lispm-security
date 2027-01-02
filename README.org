@@ -1,6 +1,8 @@
 #+title: LispM Security
+#+startup: content
 
 #+HTML: <p align="center"><a href="https://github.com/LispMachineLab/lispm-security/actions/workflows/test.yml"><img src="https://github.com/LispMachineLab/lispm-security/actions/workflows/test.yml/badge.svg" alt="test" /></a></p>
+#+HTML: <p align="center"><a href="https://lispm.ai">Website</a> · <a href="https://github.com/LispMachineLab/lispm">LispM</a> · <a href="https://github.com/LispMachineLab/lispm-agent">LispM Agent</a> · <a href="https://github.com/LispMachineLab/lispm-desktop">LispM Desktop</a></p>
 
 Checks what the agents in your Emacs are given to run: the MCP servers and skills of
 [[https://github.com/LispMachineLab/lispm-agent][LispM Agent]], Claude Code and Codex, and Emacs's own packages.  It is an application of
